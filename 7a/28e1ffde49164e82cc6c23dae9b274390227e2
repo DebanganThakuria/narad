@@ -1,0 +1,4 @@
+CHANGELOG.md
+  b7f7a1fa-10da-4ee9-b2a9-2f568ca9eade:2026-11-27T18:31:47.624Z 13-15
+---
+{"schema_version": "authorship/3.0.0", "base_commit_sha": "HEAD~1", "prompts": {"b7f7a1fa-10da-4ee9-b2a9-2f568ca9eade:2026-11-27T18:31:47.624Z": {"agent_id": {"tool": "claude_code", "model": ""}, "human_author": "debangan.thakuria@razorpay.com", "accepted_lines": 3, "overriden_lines": 0}}}
