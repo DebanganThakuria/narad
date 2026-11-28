@@ -24,7 +24,7 @@ RUN GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 	go build -trimpath -ldflags="-s -w -X 'main.version=${GIT_REV}'" \
 	-o /out/narad ./cmd/narad
 
-FROM alpine:3.23
+FROM alpine:3.24
 
 RUN apk add --no-cache ca-certificates tzdata && \
 	addgroup -S narad && \
