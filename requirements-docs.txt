@@ -1,10 +1,10 @@
 # Docs toolchain for mkdocs.yml, pinned so CI builds what reviewers saw.
-# Needs Python 3.10 or newer (pymdown-extensions 11 dropped 3.9).
+# Needs Python 3.11.5 or newer (pymdown-extensions 13 dropped 3.10).
 # Install: python3 -m pip install -r requirements-docs.txt
 mkdocs==1.6.1
-mkdocs-material==9.7.7
-# 11.0.2: fixes GHSA-gm37-52c6-37mw (ReDoS) and GHSA-9xwg-3r6f-jcx2 (b64,
-# which this site does not use).
-pymdown-extensions==11.0.2
+mkdocs-material==9.8.2
+# 13.x breaks only Arithmatex, BetterEm, Tilde, Caret and Mark, none of
+# which mkdocs.yml loads.
+pymdown-extensions==13.1.2
 # 1.2.3 pulls in properdocs; stay on 1.2.2.
 mkdocs-redirects==1.2.2

@@ -34,9 +34,11 @@ type fakeTransport struct {
 func (f *fakeTransport) Consumer() <-chan raft.RPC                               { return f.ch }
 func (f *fakeTransport) LocalAddr() raft.ServerAddress                           { return "fake" }
 func (f *fakeTransport) EncodePeer(_ raft.ServerID, a raft.ServerAddress) []byte { return []byte(a) }
-func (f *fakeTransport) DecodePeer(b []byte) raft.ServerAddress                  { return raft.ServerAddress(b) }
-func (f *fakeTransport) SetHeartbeatHandler(func(raft.RPC))                      {}
-func (f *fakeTransport) Close() error                                            { f.closed = true; return nil }
+
+func (f *fakeTransport) DecodePeer(b []byte) raft.ServerAddress { return raft.ServerAddress(b) }
+func (f *fakeTransport) SetHeartbeatHandler(func(raft.RPC))     {}
+func (f *fakeTransport) Close() error                           { f.closed = true; return nil }
+
 func (f *fakeTransport) AppendEntriesPipeline(raft.ServerID, raft.ServerAddress) (raft.AppendPipeline, error) {
 	return nil, errors.New("unsupported")
 }

@@ -68,7 +68,8 @@ func (f *runtimeFakeMetastore) DeleteTopic(_ context.Context, name string) error
 }
 
 func (f *runtimeFakeMetastore) AttachChild(context.Context, string, string, int64) error { return nil }
-func (f *runtimeFakeMetastore) DetachChild(context.Context, string, string) error        { return nil }
+
+func (f *runtimeFakeMetastore) DetachChild(context.Context, string, string) error { return nil }
 
 func (f *runtimeFakeMetastore) GetTopic(_ context.Context, name string) (topic.Topic, error) {
 	if f.getTopicErr != nil {

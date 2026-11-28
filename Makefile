@@ -129,8 +129,8 @@ cluster-load: ## Run the integration/load driver against existing nodes. Use NAR
 # files nobody touched, and the first person to notice is whoever's
 # unrelated pull request suddenly fails the format check. Bumping these
 # is a deliberate change with its own diff.
-GOFUMPT_VERSION   ?= v0.7.0
-GOIMPORTS_VERSION ?= v0.50.0
+GOFUMPT_VERSION   ?= v0.12.0
+GOIMPORTS_VERSION ?= v0.53.0
 
 .PHONY: tools-install
 tools-install: ## Install the pinned gofumpt and goimports to $(go env GOPATH)/bin.

@@ -128,7 +128,9 @@ func (stubBroker) Ack(context.Context, string, consumer.Handle) error { return e
 func (stubBroker) ExtendAck(context.Context, string, consumer.Handle) error {
 	return errs.ErrHandleStale
 }
+
 func (stubBroker) Nack(context.Context, string, consumer.Handle) error { return errs.ErrHandleStale }
+
 func (stubBroker) Snapshot(context.Context) ([]obsmetrics.TopicSnapshot, error) {
 	return nil, nil
 }

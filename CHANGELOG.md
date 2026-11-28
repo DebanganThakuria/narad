@@ -10,6 +10,10 @@ summarized more briefly than the 1.x and later entries.
 
 ## [Unreleased]
 
+### Changed
+- Dependencies refreshed: quic-go 0.66.0, klauspost/compress 1.20.5, golang.org/x crypto 0.59.0, net 0.63.0 and text 0.44.0, and prometheus/common 0.74.0.
+- The container image runs on Alpine 3.24 (was 3.23).
+
 ## [3.2.4] - 2026-11-13
 
 ### Changed
