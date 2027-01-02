@@ -12,7 +12,7 @@ summarized more briefly than the 1.x and later entries.
 
 ### Changed
 - New partitions go to the nodes that hold the fewest. Creating a topic, or adding partitions to one, placed them round-robin starting at the first node every time, so the first nodes filled up and the rebalance then moved partitions to even them out. Each new partition now goes to the node with the fewest partitions of that topic, then the fewest overall. A fan-out child's partition still avoids the node of the parent's same-index partition first. Creating an ordinary topic on an even cluster starts no moves. See [Leader and controller](docs/understand/metastore-and-raft.md#controller).
-- Dependencies refreshed: quic-go 0.66.0, klauspost/compress 1.20.5, golang.org/x crypto 0.59.0, net 0.63.0 and text 0.44.0, and prometheus/common 0.74.0.
+- Dependencies refreshed: quic-go 0.66.0, klauspost/compress 1.20.5, golang.org/x crypto 0.60.0, net 0.64.0 and text 0.44.0, and prometheus/common 0.74.0.
 - The container image runs on Alpine 3.24 (was 3.23).
 
 ### Fixed
@@ -20,9 +20,6 @@ summarized more briefly than the 1.x and later entries.
 - A rebalance or a decommission puts far fewer replica copies on the same node as the original. Only a child moving onto its parent was checked: a parent moving onto its child was not, nor was a partition already in flight. It remains a preference, and even load comes first, so check the placement of a replica after changing the cluster's shape ([Check replica placement](docs/operate/backups.md#check-placement)).
 
 Nothing moves on upgrade: both releases agree on how many partitions each node holds. Topics or copies that an earlier release left on one node stay there.
-
-- Dependencies refreshed: quic-go 0.66.0, klauspost/compress 1.20.5, golang.org/x crypto 0.60.0, net 0.64.0 and text 0.44.0, and prometheus/common 0.74.0.
-- The container image runs on Alpine 3.24 (was 3.23).
 
 ### Security
 - The Go toolchain is pinned to 1.27.5, so building from source now needs a 1.27.5 toolchain. `govulncheck` reports six advisories against v3.2.4 on paths Narad reaches: in `net/http`, an HTTPS proxy's client connection pooled under the target's address, which could let the proxy read later requests to that target (GO-2026-7049), excessive CPU converting a long, invalid hostname to ASCII (GO-2026-7051, also in `golang.org/x/net`) and excessive CPU on a very large number of trailers (GO-2026-7052, also in `golang.org/x/net`); excessive allocations when parsing media type headers (GO-2026-7037) and large `Content-Disposition` headers kept in memory by `mime/multipart` (GO-2026-7039); and memory used out of proportion to malicious input when decoding with `encoding/json` (GO-2026-7038). Go 1.27.5 and `golang.org/x/net` 0.64.0 (which brings `golang.org/x/crypto` 0.60.0) fix them, and a scan reports no others on reachable paths.
