@@ -11,8 +11,11 @@ summarized more briefly than the 1.x and later entries.
 ## [Unreleased]
 
 ### Changed
-- Dependencies refreshed: quic-go 0.66.0, klauspost/compress 1.20.5, golang.org/x crypto 0.59.0, net 0.63.0 and text 0.44.0, and prometheus/common 0.74.0.
+- Dependencies refreshed: quic-go 0.66.0, klauspost/compress 1.20.5, golang.org/x crypto 0.60.0, net 0.64.0 and text 0.44.0, and prometheus/common 0.74.0.
 - The container image runs on Alpine 3.24 (was 3.23).
+
+### Security
+- The Go toolchain is pinned to 1.27.5, so building from source now needs a 1.27.5 toolchain. `govulncheck` reports six advisories against v3.2.4 on paths Narad reaches: in `net/http`, an HTTPS proxy's client connection pooled under the target's address, which could let the proxy read later requests to that target (GO-2026-7049), excessive CPU converting a long, invalid hostname to ASCII (GO-2026-7051, also in `golang.org/x/net`) and excessive CPU on a very large number of trailers (GO-2026-7052, also in `golang.org/x/net`); excessive allocations when parsing media type headers (GO-2026-7037) and large `Content-Disposition` headers kept in memory by `mime/multipart` (GO-2026-7039); and memory used out of proportion to malicious input when decoding with `encoding/json` (GO-2026-7038). Go 1.27.5 and `golang.org/x/net` 0.64.0 (which brings `golang.org/x/crypto` 0.60.0) fix them, and a scan reports no others on reachable paths.
 
 ## [3.2.4] - 2026-11-13
 

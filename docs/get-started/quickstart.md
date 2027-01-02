@@ -8,7 +8,7 @@ search:
 
 Run Narad on your machine, then create a topic and produce, consume and ack one message with curl, in about five minutes.
 
-Before you start: curl, plus one of Docker, Homebrew, or Go 1.27.4 or later with git and make.
+Before you start: curl, plus one of Docker, Homebrew, or Go 1.27.5 or later with git and make.
 
 ## Step 1: start Narad {#start}
 
