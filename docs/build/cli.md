@@ -6,7 +6,7 @@ description: "Use the narad command to run a local broker, watch a topic, send t
 
 Use the `narad` command to run a local broker, watch a topic, send test messages and switch between clusters from a terminal.
 
-Before you start: Homebrew on macOS or Linux, or Git, Make and Go 1.27.4 or later to build from source.
+Before you start: Homebrew on macOS or Linux, or Git, Make and Go 1.27.5 or later to build from source.
 
 Everything the CLI does is also plain HTTP, so you never need it in production code. The same binary also runs the server: `narad serve` is what the container image starts.
 
