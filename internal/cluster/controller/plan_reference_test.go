@@ -84,7 +84,7 @@ type shedItemV32 struct {
 }
 
 // capacitiesV32 assigns each receiver floor(total/R) plus, for the receivers
-// currently holding the most, one of the R−remainder extra slots — so the
+// currently holding the most, one of the R−remainder extra slots, so the
 // nodes that already hold the ceil count keep it and don't shed needlessly.
 func capacitiesV32(receivers []string, load map[string]int, total int) map[string]int {
 	r := len(receivers)

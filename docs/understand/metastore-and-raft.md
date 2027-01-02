@@ -168,7 +168,7 @@ A Raft server with no member record holds every new type back until it registers
 
 The Raft leader is also the **cluster controller**. It:
 
-- assigns the partitions of new topics, and those added to a topic, to live members that are not draining. Each goes to the member holding the fewest partitions of that topic, then the fewest partitions overall, so a create leaves the cluster even and the rebalance has nothing to do (unreleased; up to v3.2.4 every topic was placed round-robin from the first member, which loaded the first members most). A fan-out child comes with one rule ahead of those: its partition p avoids the node holding the parent's partition p (`metastore.Placer`), so a [replica child](../reference/glossary.md#replica-child)'s copy is placed on a different disk from the original;
+- assigns the partitions of new topics, and those added to a topic, to live members that are not draining. Each goes to the member holding the fewest partitions of that topic, then the fewest partitions overall, so creating an ordinary topic leaves an even cluster even and the rebalance has nothing to do (unreleased; up to v3.2.4 every topic was placed round-robin from the first member, which loaded the first members most). A fan-out child comes with one rule ahead of those: its partition p avoids the node holding the parent's partition p (`metastore.Placer`), so a [replica child](../reference/glossary.md#replica-child)'s copy is placed on a different disk from the original;
 - marks members dead when their heartbeats stop for 30 s;
 - seeds the root admin.
 

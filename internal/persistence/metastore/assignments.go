@@ -399,8 +399,8 @@ func (s *Store) votersJoining(members []Member) bool {
 // parentHoldersFor resolves the anti-affinity constraint for a topic's
 // assignment: if the topic is a fan-out child, it returns the parent's
 // per-partition holders (a partition in flight counts where it is going)
-// and partition count. A standalone topic — or a
-// child whose parent vanished in a detach/delete race — returns (nil, 0):
+// and partition count. A standalone topic, or a child whose parent
+// vanished in a detach/delete race, returns (nil, 0):
 // no constraint. Reads are local-replica only.
 func (s *Store) parentHoldersFor(ctx context.Context, topicName string) (map[int]string, int, error) {
 	t, err := s.GetTopic(ctx, topicName)

@@ -158,20 +158,22 @@ func TestRebalanceKeepsTopicsSpreadOnJoin(t *testing.T) {
 	}
 }
 
-// A move in flight counts at its destination for its twin too.
+// A move in flight counts at its destination for its twin too. Both other
+// nodes have one slot left, so only the twin keeps replica/0 off b.
 func TestRebalanceSeesAParentInFlight(t *testing.T) {
 	store := newFakeControllerStore("a", "b", "c")
 	store.members[0].Draining = true
-	store.topics = []topic.Topic{{Name: "orders", Partitions: 1}, {Name: "replica", Partitions: 1, Parent: "orders"}}
+	store.topics = []topic.Topic{{Name: "orders", Partitions: 1}, {Name: "replica", Partitions: 1, Parent: "orders"}, {Name: "x", Partitions: 2}}
 	store.assignments["orders"] = map[int]string{0: "a"}
 	store.assignments["replica"] = map[int]string{0: "a"}
-	store.targets["orders"] = map[int]string{0: "c"}
+	store.assignments["x"] = map[int]string{0: "c", 1: "a"}
+	store.targets["orders"] = map[int]string{0: "b"}
 	c := &Controller{store: store, cfg: Config{MaxInFlightMoves: 8}.withDefaults()}
 
 	c.reconcileRebalance(context.Background())
 
-	if got := store.targets["replica"][0]; got != "b" {
-		t.Fatalf("replica/0 sent to %q, want b: orders/0 is moving to c", got)
+	if got := store.targets["replica"][0]; got != "c" {
+		t.Fatalf("replica/0 sent to %q, want c: orders/0 is moving to b", got)
 	}
 }
 

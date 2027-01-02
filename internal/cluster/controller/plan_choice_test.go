@@ -252,15 +252,18 @@ func TestPlanMovesTwinsApart(t *testing.T) {
 	}
 }
 
-// A twin counts where it is going, not where it still is.
+// A twin counts where it is going, not where it still is. Both nodes have
+// one slot left, so only the twin keeps p-copy off n1.
 func TestPlanSeesTwinInFlight(t *testing.T) {
 	l := newLayout("n1", "n2") // n0 drains
 	l.add("p", "", "n0")
-	l.targets[PartitionRef{Topic: "p", Partition: 0}] = "n2"
+	l.targets[PartitionRef{Topic: "p", Partition: 0}] = "n1"
 	l.add("p-copy", "p", "n0")
+	l.add("x", "", "n2")
+	l.add("y", "", "n0")
 	moves := PlanRebalance(l.input(0))
-	if len(moves) != 1 || moves[0].Partition.Topic != "p-copy" || moves[0].To != "n1" {
-		t.Fatalf("moves = %v, want p-copy/0 to n1, away from where p/0 is going", moves)
+	if len(moves) != 2 || moves[0].Partition.Topic != "p-copy" || moves[0].To != "n2" {
+		t.Fatalf("moves = %v, want p-copy/0 to n2 first, away from where p/0 is going", moves)
 	}
 }
 

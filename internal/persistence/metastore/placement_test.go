@@ -110,8 +110,10 @@ func TestPlacerSingleAndNoMember(t *testing.T) {
 	}
 }
 
-// From level, no create or partition increase of ordinary topics unlevels
-// the members or the topic, so none gives the rebalance anything to do.
+// From level, creating an ordinary topic leaves the members and the topic
+// level, so it gives the rebalance nothing to do. So does growing it while
+// it is the newest. Growing an older one can unlevel the members: its own
+// spread comes first.
 func TestPlacerKeepsALevelClusterLevel(t *testing.T) {
 	for seed := range 400 {
 		r := rand.New(rand.NewSource(int64(seed)))

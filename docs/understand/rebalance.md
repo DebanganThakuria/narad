@@ -221,13 +221,13 @@ On each tick the leader computes the fewest moves that balance the count of owne
 
 **Unreleased:** in master, not in v3.2.4.
 
-The plan has to shed a fixed number of partitions, but which ones is a choice. It makes the moves one at a time, and for each picks the partition and the receiving node that, in order:
+The plan has to shed a fixed number of partitions, but which ones is a choice. It chooses the moves one at a time, and for each picks the partition and the receiving node that, in order:
 
 1. put the fewest extra [replica child](../reference/glossary.md#replica-child) partitions on the same node as the parent's same-index partition. Both directions count (moving a child onto its parent, and moving a parent onto one of its children), and so does a partition that is itself in flight, at its destination;
 2. leave the partition's own topic most evenly spread;
 3. send it to the node with the most room.
 
-So a new node receives a few partitions of many topics, not one whole topic, and a scale-out or a decommission splits up copies where it can instead of stacking them. Neither rule adds a move: the number of moves and the final count per node are what an even load needs. Copies can therefore still end up together when no equally balanced choice keeps them apart, for instance when a parent has as many children as there are other nodes. `narad_colocated_child_partitions` counts them ([Metrics](../reference/metrics.md)).
+So a new node receives a few partitions of many topics, not one whole topic, and a scale-out or a decommission puts far fewer copies together. Neither rule adds a move: the number of moves and the final count per node are what an even load needs. Copies can still end up together: sometimes no equally even plan keeps them apart, and sometimes one exists but an earlier move took the slot it needed, because the planner does not go back on a choice. `narad_colocated_child_partitions` counts them ([Metrics](../reference/metrics.md)).
 
 Up to v3.2.4 the plan took partitions in topic-name order, so a rebalance could gather one topic on one node, and it checked only a child moving onto its parent.
 
