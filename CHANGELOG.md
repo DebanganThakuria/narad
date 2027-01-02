@@ -10,6 +10,8 @@ summarized more briefly than the 1.x and later entries.
 
 ## [Unreleased]
 
+## [3.3.0] - 2027-01-02
+
 ### Changed
 - New partitions go to the nodes that hold the fewest. Creating a topic, or adding partitions to one, placed them round-robin starting at the first node every time, so the first nodes filled up and the rebalance then moved partitions to even them out. Each new partition now goes to the node with the fewest partitions of that topic, then the fewest overall. A fan-out child's partition still avoids the node of the parent's same-index partition first. Creating an ordinary topic on an even cluster starts no moves. See [Leader and controller](docs/understand/metastore-and-raft.md#controller).
 - Dependencies refreshed: quic-go 0.67.0, klauspost/compress 1.21.0, bbolt 1.5.1, golang.org/x crypto 0.62.0, net 0.65.0, sys 0.51.0 and text 0.45.0, and prometheus/common 0.75.0.
@@ -662,7 +664,8 @@ First production release.
 ### Added
 - Narad's first alpha, published for early evaluation, local development, and design review, with a container image on GHCR. The remaining production-readiness gates (API auth, rate limiting, TLS, and a tested durability and disaster-recovery contract) were documented as still open.
 
-[Unreleased]: https://github.com/DebanganThakuria/narad/compare/v3.2.4...HEAD
+[Unreleased]: https://github.com/DebanganThakuria/narad/compare/v3.3.0...HEAD
+[3.3.0]: https://github.com/DebanganThakuria/narad/compare/v3.2.4...v3.3.0
 [3.2.4]: https://github.com/DebanganThakuria/narad/compare/v3.2.3...v3.2.4
 [3.2.3]: https://github.com/DebanganThakuria/narad/compare/v3.2.2...v3.2.3
 [3.2.2]: https://github.com/DebanganThakuria/narad/compare/v3.2.1...v3.2.2

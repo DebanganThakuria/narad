@@ -13,8 +13,8 @@ Before you start: every pod ready, Helm access to the release, and the [changelo
 1. Get the chart of the target release. In a clone made as in [Deploy on Kubernetes](deploy-kubernetes.md#install):
 
     ```bash
-    git fetch --depth 1 origin tag v3.2.4
-    git checkout v3.2.4
+    git fetch --depth 1 origin tag v3.3.0
+    git checkout v3.3.0
     ```
 
 2. Read the [version notes](#version-notes) for every release you cross.
@@ -24,7 +24,7 @@ Before you start: every pod ready, Helm access to the release, and the [changelo
     ```bash
     helm upgrade narad ./charts/narad -n narad \
       --reset-then-reuse-values \
-      --set image.tag=v3.2.4
+      --set image.tag=v3.3.0
     kubectl rollout status statefulset/narad -n narad
     ```
 
@@ -82,7 +82,7 @@ Partition segments, consumer position files and fan-out cursor files need nothin
 
 Read the notes for each release boundary you cross, in either direction.
 
-- **To the next release (unreleased).** Nothing to do in either direction: it changes no stored format, config key or API, so it rolls onto, and back to, v3.2.4 node by node. The Raft leader decides where new partitions go and which ones a rebalance moves, so the new rules apply once a node on this release leads. Both releases agree on how many partitions each node should hold, so the upgrade starts no moves on a balanced cluster, and a rollback moves nothing back. Topics that an earlier release gathered on one node stay there.
+- **To v3.3.0.** Nothing to do in either direction: v3.3.0 changes no stored format, config key or API, so it rolls onto, and back to, v3.2.4 node by node. The Raft leader decides where new partitions go and which ones a rebalance moves, so the new rules apply once a node on this release leads. Both releases agree on how many partitions each node should hold, so the upgrade starts no moves on a balanced cluster, and a rollback moves nothing back. Topics that an earlier release gathered on one node stay there. It is built with Go 1.27.5 and `golang.org/x/net` 0.65.0, which fix six advisories that affect v3.2.4 (the [changelog](https://github.com/DebanganThakuria/narad/blob/master/CHANGELOG.md) lists them), so rolling back brings them back. Building from source needs Go 1.27.5 or later.
 - **To v3.2.4.** Nothing to do in either direction: v3.2.4 changes no stored format, config key or API, so it rolls onto, and back to, v3.2.3 node by node. It is built with Go 1.27.4 and `klauspost/compress` 1.20.3, which fix three advisories that affect v3.2.3: an HTTP/1 server crash in `net/http`, intermediate-certificate distrust in `crypto/x509`, and a decompression panic (the [changelog](https://github.com/DebanganThakuria/narad/blob/master/CHANGELOG.md) lists them), so rolling back brings them back. Building from source needs Go 1.27.4 or later.
 - **To v3.2.3.** Nothing to do in either direction: v3.2.3 changes no stored format, config key or API, so it rolls onto, and back to, v3.2.2 node by node. It is built with Go 1.27.2, which fixes ten standard-library advisories that affect v3.2.2, seven of them in `net/http` (the [changelog](https://github.com/DebanganThakuria/narad/blob/master/CHANGELOG.md) lists them), so rolling back brings them back. Building from source needs Go 1.27.2 or later.
 - **To v3.2.2.** No stored format or config key changes, so it rolls onto, and back to, v3.2.1 node by node. What clients can see:
