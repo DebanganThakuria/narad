@@ -219,7 +219,7 @@ On each tick the leader computes the fewest moves that balance the count of owne
 
 ### Which partitions move {#planner-choice}
 
-**Unreleased:** in master, not in v3.2.4.
+**New in v3.3.0.**
 
 The plan has to shed a fixed number of partitions, but which ones is a choice. It chooses the moves one at a time, and for each picks the partition and the receiving node that, in order:
 
