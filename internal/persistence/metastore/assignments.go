@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sort"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -146,7 +145,8 @@ func (s *Store) ListAssignments(topicName string) ([]Assignment, error) {
 }
 
 // AssignNewPartitions assigns each unassigned partition in
-// [fromPartition, toPartition) to an active member. Narad has no
+// [fromPartition, toPartition) to an active member, chosen by load (see
+// Placer). Narad has no
 // follower replication: each partition has a single owner. Assignments
 // are sticky — existing assignments are never reassigned here.
 //
@@ -189,9 +189,7 @@ func (s *Store) AssignNewPartitions(ctx context.Context, topicName string, fromP
 	if len(active) == 0 {
 		return PlacementRefusal(members)
 	}
-	active = RoundRobinMembers(active)
-
-	parentOwners, parentPartitions, err := s.parentOwnersFor(ctx, topicName)
+	parentHolders, parentPartitions, err := s.parentHoldersFor(ctx, topicName)
 	if err != nil {
 		return err
 	}
@@ -210,12 +208,18 @@ func (s *Store) AssignNewPartitions(ctx context.Context, topicName string, fromP
 	for _, assignment := range existing {
 		assigned[assignment.Partition] = true
 	}
+	held, err := s.PartitionsHeld()
+	if err != nil {
+		return err
+	}
+	placer := NewPlacer(active, held)
+	placer.StartTopic(existing)
 
 	for partition := fromPartition; partition < toPartition; partition++ {
 		if assigned[partition] {
 			continue
 		}
-		owner, ok, deferred := ChildAwareOwner(active, partition, parentOwners, parentPartitions)
+		owner, ok, deferred := placer.Pick(partition, parentHolders, parentPartitions)
 		if deferred {
 			continue
 		}
@@ -225,6 +229,7 @@ func (s *Store) AssignNewPartitions(ctx context.Context, topicName string, fromP
 		if err := s.placePartition(ctx, topicName, topicID, partition, owner); err != nil {
 			return err
 		}
+		placer.Placed(owner)
 	}
 	return nil
 }
@@ -391,12 +396,13 @@ func (s *Store) votersJoining(members []Member) bool {
 	return anyRegistered && anyMissing
 }
 
-// parentOwnersFor resolves the anti-affinity constraint for a topic's
+// parentHoldersFor resolves the anti-affinity constraint for a topic's
 // assignment: if the topic is a fan-out child, it returns the parent's
-// per-partition owners and partition count. A standalone topic — or a
+// per-partition holders (a partition in flight counts where it is going)
+// and partition count. A standalone topic — or a
 // child whose parent vanished in a detach/delete race — returns (nil, 0):
 // no constraint. Reads are local-replica only.
-func (s *Store) parentOwnersFor(ctx context.Context, topicName string) (map[int]string, int, error) {
+func (s *Store) parentHoldersFor(ctx context.Context, topicName string) (map[int]string, int, error) {
 	t, err := s.GetTopic(ctx, topicName)
 	if err != nil || t.Parent == "" {
 		return nil, 0, nil
@@ -409,72 +415,11 @@ func (s *Store) parentOwnersFor(ctx context.Context, topicName string) (map[int]
 	if err != nil {
 		return nil, 0, err
 	}
-	owners := make(map[int]string, len(assignments))
+	holders := make(map[int]string, len(assignments))
 	for _, a := range assignments {
-		owners[a.Partition] = a.OwnerID
+		holders[a.Partition] = a.Holder()
 	}
-	return owners, parent.Partitions, nil
-}
-
-// RoundRobinMembers returns a copy of active sorted by member ID, the
-// canonical order for round-robin assignment: every node computes the
-// same owner for the same partition.
-func RoundRobinMembers(active []Member) []Member {
-	out := append([]Member(nil), active...)
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].ID < out[j].ID
-	})
-	return out
-}
-
-// RoundRobinOwner picks the owning member for a partition by round-robin
-// over the (ID-sorted) active member list.
-func RoundRobinOwner(active []Member, partition int) (string, bool) {
-	if len(active) == 0 || partition < 0 {
-		return "", false
-	}
-	return active[partition%len(active)].ID, true
-}
-
-// AntiAffineOwner picks the owner for a fan-out child's partition,
-// walking the round-robin ring from the partition's canonical position
-// until it finds a member other than avoidOwner — the owner of the
-// parent's same-index partition, whose disk already holds the original
-// copy. With a single live member there is nowhere else to go: it falls
-// back to the canonical pick, because a colocated second copy still
-// beats an unassigned partition.
-func AntiAffineOwner(active []Member, partition int, avoidOwner string) (string, bool) {
-	if len(active) == 0 || partition < 0 {
-		return "", false
-	}
-	for i := range active {
-		candidate := active[(partition+i)%len(active)]
-		if candidate.ID != avoidOwner {
-			return candidate.ID, true
-		}
-	}
-	return active[partition%len(active)].ID, true
-}
-
-// ChildAwareOwner is the single owner-picking decision both assignment
-// paths (topic create/alter and the controller reconcile sweep) share,
-// so their placement can never diverge. parentPartitions == 0 means "no
-// constraint" (standalone topic). A partition index beyond the parent's
-// range has no same-index counterpart to avoid — plain round-robin. A
-// partition whose parent counterpart exists but is unassigned reports
-// deferred=true: assigning it now would be a blind guess that could
-// colocate the copies, and the reconcile sweep retries within seconds.
-func ChildAwareOwner(active []Member, partition int, parentOwners map[int]string, parentPartitions int) (owner string, ok bool, deferred bool) {
-	if parentPartitions == 0 || partition >= parentPartitions {
-		owner, ok = RoundRobinOwner(active, partition)
-		return owner, ok, false
-	}
-	avoid := parentOwners[partition]
-	if avoid == "" {
-		return "", false, true
-	}
-	owner, ok = AntiAffineOwner(active, partition, avoid)
-	return owner, ok, false
+	return holders, parent.Partitions, nil
 }
 
 // PlacementMembers returns the members that may receive NEW partitions

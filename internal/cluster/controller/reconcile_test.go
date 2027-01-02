@@ -31,6 +31,8 @@ type fakeControllerStore struct {
 	membersVersion     uint64 // RoutingMembersVersion; bump when members change
 	listMembersErr     error
 
+	heldErr           error                      // PartitionsHeld fails
+	heldReads         int                        // PartitionsHeld calls
 	barriers          int                        // Barrier calls
 	onBarrier         func(*fakeControllerStore) // runs inside a successful Barrier
 	abortLog          []string                   // AbortMove calls, "topic/partition→expected target"
@@ -104,6 +106,20 @@ func (f *fakeControllerStore) ListAssignments(topicName string) ([]metastore.Ass
 		})
 	}
 	return out, nil
+}
+
+func (f *fakeControllerStore) PartitionsHeld() (map[string]int, error) {
+	f.heldReads++
+	if f.heldErr != nil {
+		return nil, f.heldErr
+	}
+	held := map[string]int{}
+	for name, owners := range f.assignments {
+		for p, owner := range owners {
+			held[metastore.Assignment{OwnerID: owner, TargetID: f.targets[name][p]}.Holder()]++
+		}
+	}
+	return held, nil
 }
 
 func (f *fakeControllerStore) LockAssignments() func() {
@@ -540,5 +556,78 @@ func TestAssignSweepUsesRecreatedPartitionCount(t *testing.T) {
 		if child[p] == store.assignments["orders"][p] {
 			t.Fatalf("replica/%d colocated with orders/%d on %q: the sweep used the listed parent count", p, p, child[p])
 		}
+	}
+}
+
+// Ten topics in one pass: each placement counts for the next, so the
+// nodes end level and the rebalance that follows has nothing to move.
+func TestAssignSweepPlacesByLoad(t *testing.T) {
+	store := newFakeControllerStore("narad-0", "narad-1", "narad-2")
+	for i := range 10 {
+		store.topics = append(store.topics, topic.Topic{Name: fmt.Sprintf("t%d", i), Partitions: 4})
+	}
+	c := &Controller{store: store, cfg: Config{MaxInFlightMoves: 8}.withDefaults()}
+
+	c.reconcileAssignments(context.Background())
+
+	held, _ := store.PartitionsHeld()
+	if s := spread(countsOf(held, []string{"narad-0", "narad-1", "narad-2"})); s > 1 {
+		t.Errorf("partitions per node = %v, want within 1", held)
+	}
+	for name, owners := range store.assignments {
+		mine := map[string]int{}
+		for _, o := range owners {
+			mine[o]++
+		}
+		if s := spread(countsOf(mine, []string{"narad-0", "narad-1", "narad-2"})); s > 1 {
+			t.Errorf("%s per node = %v, want within 1", name, mine)
+		}
+	}
+	if c.reconcileRebalance(context.Background()); len(store.targetLog) != 0 {
+		t.Errorf("the rebalance moved new partitions: %v", store.targetLog)
+	}
+}
+
+// Most passes have nothing to place, and must not read every assignment.
+func TestAssignSweepCountsOnlyWhenSomethingIsUnassigned(t *testing.T) {
+	store := newFakeControllerStore("narad-0", "narad-1")
+	store.topics = []topic.Topic{{Name: "a", Partitions: 3}, {Name: "b", Partitions: 3}}
+	c := &Controller{store: store, cfg: Config{}.withDefaults()}
+	for pass, want := range []int{1, 1} { // once for both topics, then never
+		c.reconcileAssignments(context.Background())
+		if store.heldReads != want {
+			t.Fatalf("pass %d: PartitionsHeld called %d times so far, want %d", pass, store.heldReads, want)
+		}
+	}
+}
+
+func TestAssignSweepPlacesNothingWhenLoadIsUnreadable(t *testing.T) {
+	store := newFakeControllerStore("narad-0", "narad-1")
+	store.topics = []topic.Topic{{Name: "a", Partitions: 3}, {Name: "b", Partitions: 3}}
+	store.heldErr = errors.New("transient read failure")
+	c := &Controller{store: store, cfg: Config{}.withDefaults()}
+
+	c.reconcileAssignments(context.Background())
+	if len(store.assignedLog) != 0 {
+		t.Fatalf("placed blind: %v", store.assignedLog)
+	}
+	store.heldErr = nil
+	c.reconcileAssignments(context.Background())
+	if len(store.assignedLog) != 6 {
+		t.Fatalf("placed %v after recovery, want all 6", store.assignedLog)
+	}
+}
+
+// A child placed while its parent moves avoids where the parent is going.
+func TestAssignSweepChildAvoidsTheParentsDestination(t *testing.T) {
+	store := newFakeControllerStore("narad-0", "narad-1", "narad-2")
+	store.topics = []topic.Topic{{Name: "orders", Partitions: 1}, {Name: "replica", Partitions: 1, Parent: "orders"}}
+	store.assignments["orders"] = map[int]string{0: "narad-1"}
+	store.targets["orders"] = map[int]string{0: "narad-0"}
+	c := &Controller{store: store, cfg: Config{}.withDefaults()}
+
+	c.reconcileAssignments(context.Background())
+	if got := store.assignments["replica"][0]; got == "narad-0" {
+		t.Fatal("replica/0 placed on narad-0, where orders/0 is moving")
 	}
 }

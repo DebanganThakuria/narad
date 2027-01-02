@@ -327,6 +327,12 @@ func (s *lockedStore) ListAssignments(topicName string) ([]metastore.Assignment,
 	return s.f.ListAssignments(topicName)
 }
 
+func (s *lockedStore) PartitionsHeld() (map[string]int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.f.PartitionsHeld()
+}
+
 func (s *lockedStore) LockAssignments() func() { return func() {} }
 
 func (s *lockedStore) AssignPartition(ctx context.Context, topicName string, partition int, ownerID string) error {
