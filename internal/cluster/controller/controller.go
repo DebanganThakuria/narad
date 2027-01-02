@@ -30,6 +30,9 @@ type controllerStore interface {
 	ListTopics(ctx context.Context, opts metastore.ListOptions) ([]topic.Topic, string, error)
 	GetTopic(ctx context.Context, name string) (topic.Topic, error)
 	ListAssignments(topicName string) ([]metastore.Assignment, error)
+	// PartitionsHeld counts every topic's partitions per node, a moving
+	// one at its destination.
+	PartitionsHeld() (map[string]int, error)
 	LockAssignments() (unlock func())
 	AssignPartition(ctx context.Context, topicName string, partition int, ownerID string) error
 	// AssignPartitionIfAbsent is the insert-only placement; it returns

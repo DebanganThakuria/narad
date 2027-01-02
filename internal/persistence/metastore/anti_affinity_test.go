@@ -22,50 +22,7 @@ func aliveMembers(ids ...string) []metastore.Member {
 	return out
 }
 
-func TestAntiAffineOwnerAvoidsParentOwner(t *testing.T) {
-	active := aliveMembers("narad-0", "narad-1", "narad-2")
-	for p := range 9 {
-		canonical, _ := metastore.RoundRobinOwner(active, p)
-		owner, ok := metastore.AntiAffineOwner(active, p, canonical)
-		if !ok {
-			t.Fatalf("partition %d: no owner", p)
-		}
-		if owner == canonical {
-			t.Fatalf("partition %d: anti-affine pick %q equals the avoided owner", p, owner)
-		}
-	}
-}
-
-// The avoided owner isn't always the canonical pick — a parent assigned
-// under an older member set can own any position. The walk must skip it
-// wherever it sits.
-func TestAntiAffineOwnerAvoidsNonCanonicalOwner(t *testing.T) {
-	active := aliveMembers("narad-0", "narad-1", "narad-2")
-	owner, ok := metastore.AntiAffineOwner(active, 1, "narad-2")
-	if !ok || owner == "narad-2" {
-		t.Fatalf("owner = %q, ok = %v; want a member other than narad-2", owner, ok)
-	}
-}
-
-// One live member: a colocated copy beats an unassigned partition.
-func TestAntiAffineOwnerSingleMemberFallsBack(t *testing.T) {
-	active := aliveMembers("narad-0")
-	owner, ok := metastore.AntiAffineOwner(active, 3, "narad-0")
-	if !ok || owner != "narad-0" {
-		t.Fatalf("owner = %q, ok = %v; want fallback to narad-0", owner, ok)
-	}
-}
-
-func TestAntiAffineOwnerEmptyAndNegative(t *testing.T) {
-	if _, ok := metastore.AntiAffineOwner(nil, 0, "x"); ok {
-		t.Fatal("empty member list must not yield an owner")
-	}
-	if _, ok := metastore.AntiAffineOwner(aliveMembers("a"), -1, "x"); ok {
-		t.Fatal("negative partition must not yield an owner")
-	}
-}
-
-func TestChildAwareOwnerDecisions(t *testing.T) {
+func TestPlacerChildDecisions(t *testing.T) {
 	active := aliveMembers("narad-0", "narad-1", "narad-2")
 	parentOwners := map[int]string{0: "narad-0", 1: "narad-1"} // partition 2 unassigned
 
@@ -85,7 +42,9 @@ func TestChildAwareOwnerDecisions(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			owner, ok, deferred := metastore.ChildAwareOwner(active, tt.partition, tt.parentOwners, tt.parentPartitions)
+			placer := metastore.NewPlacer(active, nil)
+			placer.StartTopic(nil)
+			owner, ok, deferred := placer.Pick(tt.partition, tt.parentOwners, tt.parentPartitions)
 			if deferred != tt.wantDeferred {
 				t.Fatalf("deferred = %v, want %v", deferred, tt.wantDeferred)
 			}

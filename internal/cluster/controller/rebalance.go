@@ -17,6 +17,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/debanganthakuria/narad/internal/domain/topic"
@@ -63,13 +64,12 @@ func (c *Controller) reconcileRebalance(ctx context.Context) {
 		return
 	}
 
-	in, parentOwners, byName, inFlight, ok := c.buildPlanInput(topics, receivers, aliveSet)
+	in, owners, byName, inFlight, ok := c.buildPlanInput(topics, receivers, aliveSet)
 	if !ok {
 		return
 	}
-	in.Avoid = antiAffinityAvoid(byName, parentOwners)
 	t := c.term(ctx)
-	c.noteColocated(t, byName, parentOwners)
+	c.noteColocated(t, byName, owners)
 
 	// Moves aimed at a node that is gone never finish on their own: only
 	// the destination aborts a move, and a dead destination cannot. Clear
@@ -83,17 +83,15 @@ func (c *Controller) reconcileRebalance(ctx context.Context) {
 		return // already at the in-flight cap; let running moves finish
 	}
 
-	moves := PlanRebalance(in)
+	// A refused target leaves its slot free until the next pass re-plans.
+	in.Twins = twinsOf(byName)
+	in.Limit = budget
 	var set []string
-	for _, m := range moves {
-		if budget <= 0 {
-			break
-		}
+	for _, m := range PlanRebalance(in) {
 		if err := c.store.SetAssignmentTarget(ctx, m.Partition.Topic, m.Partition.Partition, m.To); err != nil {
 			continue
 		}
 		set = append(set, fmt.Sprintf("%s/%d %s->%s", m.Partition.Topic, m.Partition.Partition, m.From, m.To))
-		budget--
 	}
 	if len(set) > 0 {
 		c.logger().Info("controller: move targets set", "count", len(set), "moves", set)
@@ -102,18 +100,19 @@ func (c *Controller) reconcileRebalance(ctx context.Context) {
 
 // buildPlanInput reads every topic's assignments once and assembles the
 // planner's view: effective load (in-flight partitions counted at their
-// target), the movable settled partitions, the parent-owner map for
-// anti-affinity, and the in-flight moves. ok is false on a transient
+// target), the movable settled partitions and where every partition is or
+// is going, plus the owners on record and the in-flight moves. ok is false on a transient
 // read failure; better to skip a pass than plan from a partial view.
 func (c *Controller) buildPlanInput(
 	topics []topic.Topic, receivers []string, aliveSet map[string]bool,
-) (in PlanInput, parentOwners map[string]map[int]string, byName map[string]topic.Topic, inFlight []metastore.Assignment, ok bool) {
+) (in PlanInput, allOwners map[string]map[int]string, byName map[string]topic.Topic, inFlight []metastore.Assignment, ok bool) {
 	load := make(map[string]int, len(receivers))
 	for _, r := range receivers {
 		load[r] = 0
 	}
 	movable := map[string][]PartitionRef{}
-	parentOwners = map[string]map[int]string{}
+	allOwners = make(map[string]map[int]string, len(topics))
+	holders := make(map[string]map[int]string, len(topics))
 	byName = make(map[string]topic.Topic, len(topics))
 
 	for _, t := range topics {
@@ -123,10 +122,15 @@ func (c *Controller) buildPlanInput(
 			return PlanInput{}, nil, nil, nil, false
 		}
 		owners := make(map[int]string, len(assignments))
+		var targets map[int]string // in flight: partition → destination
 		for _, a := range assignments {
 			owners[a.Partition] = a.OwnerID
 			if a.TargetID != "" {
 				inFlight = append(inFlight, a)
+				if targets == nil {
+					targets = map[int]string{}
+				}
+				targets[a.Partition] = a.TargetID
 				// Level-triggered: count an in-flight partition at its
 				// destination and leave it OUT of the movable pool, so the
 				// planner never re-plans a move already running.
@@ -144,9 +148,15 @@ func (c *Controller) buildPlanInput(
 				movable[a.OwnerID] = append(movable[a.OwnerID], PartitionRef{Topic: t.Name, Partition: a.Partition})
 			}
 		}
-		parentOwners[t.Name] = owners
+		allOwners[t.Name] = owners
+		holders[t.Name] = owners
+		if targets != nil {
+			at := maps.Clone(owners)
+			maps.Copy(at, targets)
+			holders[t.Name] = at
+		}
 	}
-	return PlanInput{Load: load, Movable: movable, Receivers: receivers}, parentOwners, byName, inFlight, true
+	return PlanInput{Load: load, Movable: movable, Receivers: receivers, Holders: holders}, allOwners, byName, inFlight, true
 }
 
 // abortDeadTargetMoves clears the target of every in-flight move whose
@@ -210,20 +220,31 @@ func moveKey(a metastore.Assignment) string {
 	return fmt.Sprintf("%s/%d->%s", a.Topic, a.Partition, a.TargetID)
 }
 
-// antiAffinityAvoid discourages placing a fan-out child's partition on the
-// node that owns its parent's same-index partition — the replica pattern's
-// whole point (keep the copy off the original's disk). It is a preference:
-// the planner honors it only when an equally-balanced alternative exists.
-func antiAffinityAvoid(byName map[string]topic.Topic, parentOwners map[string]map[int]string) func(RebalanceMove) bool {
-	return func(m RebalanceMove) bool {
-		t, ok := byName[m.Partition.Topic]
-		if !ok || t.Parent == "" {
-			return false
+// twinsOf returns the planner's Twins: the partitions that hold another
+// copy of the same records, so that keeping them on different nodes keeps
+// a copy when one node's disk is lost. For a fan-out child that is the
+// parent's same-index partition; for a parent, that partition in each of
+// its children. Siblings are not twins: they may share a node.
+func twinsOf(byName map[string]topic.Topic) func(PartitionRef) []PartitionRef {
+	children := map[string][]string{}
+	for name, t := range byName {
+		if t.Parent != "" {
+			children[t.Parent] = append(children[t.Parent], name)
 		}
-		owners := parentOwners[t.Parent]
-		if owners == nil {
-			return false
+	}
+	return func(p PartitionRef) []PartitionRef {
+		if parent := byName[p.Topic].Parent; parent != "" {
+			if p.Partition >= byName[parent].Partitions {
+				return nil
+			}
+			return []PartitionRef{{Topic: parent, Partition: p.Partition}}
 		}
-		return owners[m.Partition.Partition] == m.To
+		var twins []PartitionRef
+		for _, child := range children[p.Topic] {
+			if p.Partition < byName[child].Partitions {
+				twins = append(twins, PartitionRef{Topic: child, Partition: p.Partition})
+			}
+		}
+		return twins
 	}
 }

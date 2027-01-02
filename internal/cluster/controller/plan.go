@@ -24,8 +24,18 @@ package controller
 // Decommission is the same algorithm: a draining node is simply absent from
 // the receiver set, so its capacity is zero and every partition it owns is
 // shed to the receivers.
+//
+// Which partitions. The counts fix how many partitions each node sheds and
+// receives, not which. Each move is the one that, in order, adds the fewest
+// fan-out parent/child pairs sharing a node, and best evens out its own
+// topic across the nodes. Picking by topic name alone, as v3.2.x did, could
+// gather one topic's partitions on one node while the node counts looked
+// balanced.
 
-import "sort"
+import (
+	"slices"
+	"sort"
+)
 
 // PartitionRef identifies one partition instance.
 type PartitionRef struct {
@@ -55,11 +65,18 @@ type PlanInput struct {
 	// not draining. A node in Load/Movable but not here (a draining node)
 	// gets capacity zero and sheds everything.
 	Receivers []string
-	// Avoid, if non-null, reports a move the planner should avoid when an
-	// equally-balanced alternative exists (anti-affinity: keep a fan-out
-	// child off its parent's node). It is a preference, never a hard
-	// constraint — balance always wins.
-	Avoid func(RebalanceMove) bool
+	// Holders is the node each partition is on, or is moving to when it is
+	// in flight, by topic and partition. Partitions of dead owners are
+	// included; a node absent from Load and Receivers is ignored.
+	Holders map[string]map[int]string
+	// Twins returns the partitions that should not share a node with the
+	// given one: a fan-out child's same-index parent partition, or a
+	// parent's same-index partition in each child. Nil means none. It is a
+	// preference, never a hard constraint: balance always wins.
+	Twins func(PartitionRef) []PartitionRef
+	// Limit caps the moves returned, 0 for no cap. A capped plan is the
+	// start of the full one.
+	Limit int
 }
 
 // PlanRebalance returns the minimal moves that balance owned partition
@@ -85,52 +102,207 @@ func PlanRebalance(in PlanInput) []RebalanceMove {
 
 	caps := capacities(receivers, in.Load, total)
 
-	// Shed pool: every partition a node holds beyond its capacity. Draining
-	// nodes (capacity 0) shed all; over-capacity receivers shed the overflow.
-	// Deterministic order (by node, then partition) keeps the plan stable.
-	var pool []shedItem
-	nodes := sortedKeys(in.Movable)
-	for _, node := range nodes {
-		surplus := len(in.Movable[node]) - caps[node] // caps[node]==0 for non-receivers
-		if surplus <= 0 {
-			continue
-		}
-		parts := append([]PartitionRef(nil), in.Movable[node]...)
-		sort.Slice(parts, func(i, j int) bool { return less(parts[i], parts[j]) })
-		for _, p := range parts[:surplus] {
-			pool = append(pool, shedItem{from: node, part: p})
+	// Surplus to shed per node, and open slots per receiver. Draining nodes
+	// (capacity 0) shed everything; over-capacity receivers the overflow.
+	var shedding []string
+	surplus, sheds := map[string]int{}, 0
+	for _, node := range sortedKeys(in.Movable) {
+		if n := len(in.Movable[node]) - caps[node]; n > 0 {
+			shedding = append(shedding, node)
+			surplus[node] = n
+			sheds += n
 		}
 	}
-	if len(pool) == 0 {
+	if sheds == 0 {
 		return nil
 	}
-
-	// Remaining open slots per receiver.
+	if in.Limit > 0 {
+		sheds = min(sheds, in.Limit)
+	}
 	deficit := make(map[string]int, len(receivers))
 	for _, r := range receivers {
-		if d := caps[r] - in.Load[r]; d > 0 {
-			deficit[r] = d
-		}
+		deficit[r] = max(caps[r]-in.Load[r], 0)
 	}
 
-	moves := make([]RebalanceMove, 0, len(pool))
-	for _, item := range pool {
-		to := pickReceiver(receivers, deficit, item, in.Avoid)
-		if to == "" {
-			break // no capacity left (shouldn't happen: pool size == total deficit)
+	c := newChooser(in, receivers, shedding, surplus, deficit)
+	moves := make([]RebalanceMove, 0, sheds)
+	for len(moves) < sheds {
+		m, ok := c.next()
+		if !ok {
+			break // no receiver has room
 		}
-		deficit[to]--
-		if deficit[to] == 0 {
-			delete(deficit, to)
-		}
-		moves = append(moves, RebalanceMove{Partition: item.part, From: item.from, To: to})
+		moves = append(moves, m)
 	}
 	return moves
 }
 
-type shedItem struct {
-	from string
-	part PartitionRef
+// chooser picks the moves of one plan, one at a time, each against the
+// placement the earlier ones leave. Nodes and topics are small integers in
+// it: every pick scans every partition of every shedding node.
+type chooser struct {
+	nodes    []string       // index → node ID, sorted
+	nodeIdx  map[string]int // node ID → index
+	receiver []int          // receiver indexes, in ID order
+	deficit  []int          // open slots per node
+	sheds    []shedNode     // in node ID order
+	perNode  [][]int        // topic index → partitions per node
+	topicIdx map[string]int
+	twins    func(PartitionRef) []PartitionRef
+}
+
+// shedNode is a node with partitions to shed.
+type shedNode struct {
+	node    int
+	surplus int
+	parts   []candidate // sorted by topic, partition
+}
+
+// candidate is a partition that may move.
+type candidate struct {
+	ref    PartitionRef
+	topic  int
+	twinAt []int // node index of each twin, -1 when its node is not in the plan
+	moved  bool
+}
+
+func newChooser(in PlanInput, receivers, shedding []string, surplus, deficit map[string]int) *chooser {
+	c := &chooser{nodeIdx: map[string]int{}, topicIdx: map[string]int{}, twins: in.Twins}
+	for _, set := range [][]string{receivers, sortedKeys(in.Movable)} {
+		for _, n := range set {
+			if _, ok := c.nodeIdx[n]; !ok {
+				c.nodeIdx[n] = -1
+				c.nodes = append(c.nodes, n)
+			}
+		}
+	}
+	sort.Strings(c.nodes)
+	for i, n := range c.nodes {
+		c.nodeIdx[n] = i
+	}
+	c.deficit = make([]int, len(c.nodes))
+	for _, r := range receivers {
+		i := c.nodeIdx[r]
+		c.receiver = append(c.receiver, i)
+		c.deficit[i] = deficit[r]
+	}
+	for _, n := range shedding {
+		s := shedNode{node: c.nodeIdx[n], surplus: surplus[n], parts: make([]candidate, 0, len(in.Movable[n]))}
+		for _, ref := range in.Movable[n] {
+			s.parts = append(s.parts, candidate{ref: ref, topic: c.topic(in, ref.Topic), twinAt: c.twinNodes(in, ref)})
+		}
+		sort.Slice(s.parts, func(i, j int) bool { return less(s.parts[i].ref, s.parts[j].ref) })
+		c.sheds = append(c.sheds, s)
+	}
+	return c
+}
+
+// topic returns the topic's index, counting its partitions per node the
+// first time it is asked for.
+func (c *chooser) topic(in PlanInput, name string) int {
+	if i, ok := c.topicIdx[name]; ok {
+		return i
+	}
+	counts := make([]int, len(c.nodes))
+	for _, holder := range in.Holders[name] {
+		if n, ok := c.nodeIdx[holder]; ok {
+			counts[n]++
+		}
+	}
+	c.topicIdx[name] = len(c.perNode)
+	c.perNode = append(c.perNode, counts)
+	return len(c.perNode) - 1
+}
+
+func (c *chooser) twinNodes(in PlanInput, ref PartitionRef) []int {
+	if in.Twins == nil {
+		return nil
+	}
+	var at []int
+	for _, twin := range in.Twins(ref) {
+		n, ok := c.nodeIdx[in.Holders[twin.Topic][twin.Partition]]
+		if !ok {
+			n = -1
+		}
+		at = append(at, n)
+	}
+	return at
+}
+
+// next picks the best move left and records it. The best adds the fewest
+// twin pairs sharing a node, then takes its topic from where it has most
+// partitions to where it has fewest. Ties go to the lower source node ID,
+// topic and partition, and for one partition to the receiver with the most
+// room, then the lower node ID, so the plan is deterministic.
+func (c *chooser) next() (RebalanceMove, bool) {
+	var (
+		from  *shedNode
+		part  *candidate
+		to    int
+		score [2]int
+	)
+	for i := range c.sheds {
+		s := &c.sheds[i]
+		if s.surplus == 0 {
+			continue
+		}
+		for j := range s.parts {
+			p := &s.parts[j]
+			if p.moved {
+				continue
+			}
+			counts, here := c.perNode[p.topic], sharing(p.twinAt, s.node)
+			for _, r := range c.receiver {
+				if c.deficit[r] == 0 || r == s.node {
+					continue
+				}
+				got := [2]int{sharing(p.twinAt, r) - here, counts[r] - counts[s.node]}
+				better := part == nil || got[0] < score[0] || (got[0] == score[0] && got[1] < score[1])
+				if better || (got == score && part == p && c.deficit[r] > c.deficit[to]) {
+					from, part, to, score = s, p, r, got
+				}
+			}
+		}
+	}
+	if part == nil {
+		return RebalanceMove{}, false
+	}
+	part.moved = true
+	from.surplus--
+	c.deficit[to]--
+	c.perNode[part.topic][from.node]--
+	c.perNode[part.topic][to]++
+	c.retwin(part.ref, from.node, to)
+	return RebalanceMove{Partition: part.ref, From: c.nodes[from.node], To: c.nodes[to]}, true
+}
+
+// retwin tells the twins of a partition that it moved.
+func (c *chooser) retwin(ref PartitionRef, from, to int) {
+	if c.twins == nil {
+		return
+	}
+	for _, twin := range c.twins(ref) {
+		for i := range c.sheds {
+			parts := c.sheds[i].parts
+			j := sort.Search(len(parts), func(k int) bool { return !less(parts[k].ref, twin) })
+			if j == len(parts) || parts[j].ref != twin {
+				continue
+			}
+			if k := slices.Index(parts[j].twinAt, from); k >= 0 {
+				parts[j].twinAt[k] = to
+			}
+		}
+	}
+}
+
+// sharing counts the twins on a node.
+func sharing(twinAt []int, node int) int {
+	n := 0
+	for _, at := range twinAt {
+		if at == node {
+			n++
+		}
+	}
+	return n
 }
 
 // capacities assigns each receiver floor(total/R) plus, for the receivers
@@ -156,32 +328,6 @@ func capacities(receivers []string, load map[string]int, total int) map[string]i
 		caps[ranked[i]]++
 	}
 	return caps
-}
-
-// pickReceiver chooses the destination for one shed partition: the receiver
-// with the most remaining deficit, avoiding a discouraged move when an
-// equally-deficient alternative exists. Deterministic tie-break by ID.
-func pickReceiver(receivers []string, deficit map[string]int, item shedItem, avoid func(RebalanceMove) bool) string {
-	best, bestDef := "", 0
-	bestAvoided := true
-	for _, r := range receivers {
-		d := deficit[r]
-		if d <= 0 || r == item.from {
-			continue
-		}
-		avoided := avoid != nil && avoid(RebalanceMove{Partition: item.part, From: item.from, To: r})
-		// Prefer: not-avoided over avoided; then more deficit; then lower ID.
-		better := best == ""
-		if !better && bestAvoided != avoided {
-			better = !avoided // a non-avoided candidate beats an avoided one
-		} else if !better && d != bestDef {
-			better = d > bestDef
-		}
-		if better {
-			best, bestDef, bestAvoided = r, d, avoided
-		}
-	}
-	return best
 }
 
 func contains(sorted []string, s string) bool {

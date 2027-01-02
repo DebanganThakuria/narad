@@ -43,8 +43,6 @@ func (c *Controller) reconcileAssignments(ctx context.Context) {
 		return
 	}
 
-	active = metastore.RoundRobinMembers(active)
-
 	// Parents (and standalone topics) before children: a child's
 	// anti-affine placement needs its parent's same-index owner on
 	// record, and ListTopics is name-ordered, which can put "a-child"
@@ -53,8 +51,15 @@ func (c *Controller) reconcileAssignments(ctx context.Context) {
 		return topics[i].Parent == "" && topics[j].Parent != ""
 	})
 
+	// One Placer for the pass, so each placement counts for the next. It is
+	// built by the first topic with an unassigned partition: most passes
+	// have none, and counting reads every assignment.
+	var placer *metastore.Placer
 	for _, t := range topics {
-		c.assignTopic(ctx, t, active)
+		if err := c.assignTopic(ctx, t, active, &placer); err != nil {
+			c.logger().Warn("controller: partitions per node unreadable; unassigned partitions wait for the next pass", "err", err)
+			return
+		}
 	}
 }
 
@@ -78,31 +83,31 @@ func (c *Controller) reconcileAssignments(ctx context.Context) {
 // (rows written for a deleted topic would be inherited by a later
 // same-named one), and the partition counts placed by are the ones on
 // record now, the topic's own and, for a child, its parent's.
-func (c *Controller) assignTopic(ctx context.Context, listed topic.Topic, active []metastore.Member) {
-	if len(active) == 0 {
-		return
-	}
+//
+// It returns an error only when the partitions each node holds cannot be
+// read: placing without them would be blind for every later topic too.
+func (c *Controller) assignTopic(ctx context.Context, listed topic.Topic, active []metastore.Member, placer **metastore.Placer) error {
 	unlock := c.store.LockAssignments()
 	defer unlock()
 
 	t, err := c.store.GetTopic(ctx, listed.Name)
 	if err != nil || t.ID != listed.ID {
 		// Gone, recreated, or unreadable: the next tick lists it afresh.
-		return
+		return nil
 	}
 
-	var parentOwners map[int]string
+	var parentHolders map[int]string
 	var parentPartitions int
 	if t.Parent != "" {
 		parentAssignments, err := c.store.ListAssignments(t.Parent)
 		if err != nil {
 			// Can't see the parent's owners: assigning the child now
 			// could colocate the copies. Next tick retries.
-			return
+			return nil
 		}
-		parentOwners = make(map[int]string, len(parentAssignments))
+		parentHolders = make(map[int]string, len(parentAssignments))
 		for _, a := range parentAssignments {
-			parentOwners[a.Partition] = a.OwnerID
+			parentHolders[a.Partition] = a.Holder()
 		}
 		// The parent's partition count as it stands under the lock. A
 		// parent that is gone (detach/delete race) yields 0, no
@@ -113,7 +118,7 @@ func (c *Controller) assignTopic(ctx context.Context, listed topic.Topic, active
 			parentPartitions = parent.Partitions
 		case !errors.Is(err, metastore.ErrNotFound):
 			// Unreadable: placing blind could colocate the copies.
-			return
+			return nil
 		}
 	}
 
@@ -123,28 +128,42 @@ func (c *Controller) assignTopic(ctx context.Context, listed topic.Topic, active
 		// unassigned: round-robin could then hand a partition whose data
 		// lives on its current owner's disk to a different member. Skip
 		// this topic; the next reconcile tick retries.
-		return
+		return nil
 	}
 	assigned := make(map[int]bool, len(existing))
 	for _, a := range existing {
 		assigned[a.Partition] = true
 	}
 
+	started := false
 	for p := range t.Partitions {
 		if assigned[p] {
 			continue
 		}
-		owner, ok, deferred := metastore.ChildAwareOwner(active, p, parentOwners, parentPartitions)
+		if !started {
+			if *placer == nil {
+				held, err := c.store.PartitionsHeld()
+				if err != nil {
+					return err
+				}
+				*placer = metastore.NewPlacer(active, held)
+			}
+			(*placer).StartTopic(existing)
+			started = true
+		}
+		owner, ok, deferred := (*placer).Pick(p, parentHolders, parentPartitions)
 		if deferred {
 			continue
 		}
 		if !ok {
-			return
+			return nil
 		}
 		if err := c.placePartition(ctx, t, p, owner); err != nil {
 			continue
 		}
+		(*placer).Placed(owner)
 	}
+	return nil
 }
 
 // placePartition records owner for partition p of t, which this pass

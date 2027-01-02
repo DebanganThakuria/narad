@@ -76,7 +76,7 @@ curl -s -u "$AUTH" "$NARAD/v1/topics/orders-replica" \
 {"index":5,"owner_node":"narad-2"}
 ```
 
-In this run on a three-node test cluster, partition 5 of both topics ended up on `narad-2`. The create placed the child's partitions away from the parent's, but it also left the nodes unevenly loaded, and the rebalance that followed moved partition 5 of the child onto `narad-2`. A rebalance prefers to keep a child's partition off its parent's node, but only when an equally balanced move exists; even load wins. Scale-outs, scale-ins and decommissions can do the same.
+In this run on a three-node test cluster with v3.2.4, partition 5 of both topics ended up on `narad-2`. The create placed the child's partitions away from the parent's, but it also left the nodes unevenly loaded, and the rebalance that followed moved partition 5 of the child onto `narad-2`. Newer builds place the partitions of a new topic by load, so a create rarely starts a rebalance, and a rebalance chooses each move to put the fewest copies together (unreleased). That is a preference, not a guarantee: even load comes first, so a scale-out, scale-in or decommission can still leave two copies on one node. Nothing separates copies that already share a node.
 
 So check the placement after you create a replica and after every change to the cluster's shape. Narad has no command to move a single partition. A partition whose two copies share a node is protected against everything except the loss of that node's volume.
 
