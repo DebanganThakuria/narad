@@ -217,12 +217,28 @@ On each tick the leader computes the fewest moves that balance the count of owne
 <figcaption>With 18 partitions over 4 nodes each share is 4 or 5, and only the four partitions above those shares move, all to the new node.</figcaption>
 </figure>
 
+### Which partitions move {#planner-choice}
+
+**Unreleased:** in master, not in v3.2.4.
+
+The plan has to shed a fixed number of partitions, but which ones is a choice. It makes the moves one at a time, and for each picks the partition and the receiving node that, in order:
+
+1. put the fewest extra [replica child](../reference/glossary.md#replica-child) partitions on the same node as the parent's same-index partition. Both directions count (moving a child onto its parent, and moving a parent onto one of its children), and so does a partition that is itself in flight, at its destination;
+2. leave the partition's own topic most evenly spread;
+3. send it to the node with the most room.
+
+So a new node receives a few partitions of many topics, not one whole topic, and a scale-out or a decommission splits up copies where it can instead of stacking them. Neither rule adds a move: the number of moves and the final count per node are what an even load needs. Copies can therefore still end up together when no equally balanced choice keeps them apart, for instance when a parent has as many children as there are other nodes. `narad_colocated_child_partitions` counts them ([Metrics](../reference/metrics.md)).
+
+Up to v3.2.4 the plan took partitions in topic-name order, so a rebalance could gather one topic on one node, and it checked only a child moving onto its parent.
+
+### Why it can run every tick {#planner-recompute}
+
 Two properties make it safe to recompute every tick:
 
 - **Idempotent under moves in flight.** A partition in the middle of a move is counted at its *destination* and excluded from the movable pool, so a plan computed while moves run already accounts for them and reaches a fixed point. The planner recomputes and converges; it never oscillates.
 - **Bounded concurrency.** The plan tops the count of moves in flight up to `MaxInFlightMoves` (8 by default) each tick, so a large rebalance drains gradually instead of copying every partition at once.
 
-Planning runs under a **mutex** and after a **Raft barrier**: a membership change landing in the middle of a computation cannot race two passes, and a freshly elected leader never plans against a stale state machine. Partitions of a dead owner stay where they are: their data lives only on the dead node's disk, so they wait for it to return. Anti-affinity is a *preference*: a fan-out child is steered off its parent's node when a balanced alternative exists, but balance always wins. So a replica child's copies can end up on one node after a rebalance.
+Planning runs under a **mutex** and after a **Raft barrier**: a membership change landing in the middle of a computation cannot race two passes, and a freshly elected leader never plans against a stale state machine. Partitions of a dead owner stay where they are: their data lives only on the dead node's disk, so they wait for it to return. The planner only corrects the number of partitions per node: a cluster that is already even is left alone, even if an earlier release gathered a topic on one node.
 
 ## Decommission as rebalance {#decommission}
 

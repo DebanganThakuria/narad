@@ -11,6 +11,16 @@ summarized more briefly than the 1.x and later entries.
 ## [Unreleased]
 
 ### Changed
+- New partitions go to the nodes that hold the fewest. Creating a topic, or adding partitions to one, placed them round-robin starting at the first node every time, so the first nodes filled up and the rebalance then moved partitions to even them out. Each new partition now goes to the node with the fewest partitions of that topic, then the fewest overall. A fan-out child's partition still avoids the node of the parent's same-index partition first. Creating ordinary topics on an even cluster starts no moves. See [Leader and controller](docs/understand/metastore-and-raft.md#controller).
+- Dependencies refreshed: quic-go 0.66.0, klauspost/compress 1.20.5, golang.org/x crypto 0.59.0, net 0.63.0 and text 0.44.0, and prometheus/common 0.74.0.
+- The container image runs on Alpine 3.24 (was 3.23).
+
+### Fixed
+- A rebalance keeps topics spread over the nodes. It took the partitions to move in topic-name order, so adding a node could move most of one topic onto it, and a few creates could gather an old topic on one node. It now picks, among equally even plans, the moves that leave each topic most evenly spread. The number of moves does not change. See [Which partitions move](docs/understand/rebalance.md#planner-choice).
+- A rebalance or a decommission no longer puts a replica child's partition on its parent's node when an equally even plan avoids it. Only a child moving onto its parent was checked: a parent moving onto its child was not, nor was a partition already in flight. Copies can still share a node when no equally even plan keeps them apart.
+
+Nothing moves on upgrade: both releases agree on how many partitions each node holds. Topics or copies that an earlier release left on one node stay there.
+
 - Dependencies refreshed: quic-go 0.66.0, klauspost/compress 1.20.5, golang.org/x crypto 0.60.0, net 0.64.0 and text 0.44.0, and prometheus/common 0.74.0.
 - The container image runs on Alpine 3.24 (was 3.23).
 
