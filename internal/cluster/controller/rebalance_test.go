@@ -136,6 +136,90 @@ func TestRebalanceHonorsAntiAffinity(t *testing.T) {
 	}
 }
 
+// Three topics on three nodes and an empty fourth: each topic gives the
+// new node its share, so none is gathered there.
+func TestRebalanceKeepsTopicsSpreadOnJoin(t *testing.T) {
+	store := newFakeControllerStore("a", "b", "c", "d")
+	for _, name := range []string{"audit", "orders", "refunds"} {
+		store.topics = append(store.topics, topic.Topic{Name: name, Partitions: 12})
+		store.assignments[name] = map[int]string{}
+		for p := range 12 {
+			store.assignments[name][p] = []string{"a", "b", "c"}[p%3]
+		}
+	}
+	c := &Controller{store: store, cfg: Config{MaxInFlightMoves: 9}.withDefaults()}
+
+	c.reconcileRebalance(context.Background())
+
+	for _, tp := range store.topics {
+		if got := len(store.targets[tp.Name]); got != 3 {
+			t.Errorf("%s: %d partitions sent to the new node, want 3 (targets %v)", tp.Name, got, store.targetLog)
+		}
+	}
+}
+
+// A move in flight counts at its destination for its twin too.
+func TestRebalanceSeesAParentInFlight(t *testing.T) {
+	store := newFakeControllerStore("a", "b", "c")
+	store.members[0].Draining = true
+	store.topics = []topic.Topic{{Name: "orders", Partitions: 1}, {Name: "replica", Partitions: 1, Parent: "orders"}}
+	store.assignments["orders"] = map[int]string{0: "a"}
+	store.assignments["replica"] = map[int]string{0: "a"}
+	store.targets["orders"] = map[int]string{0: "c"}
+	c := &Controller{store: store, cfg: Config{MaxInFlightMoves: 8}.withDefaults()}
+
+	c.reconcileRebalance(context.Background())
+
+	if got := store.targets["replica"][0]; got != "b" {
+		t.Fatalf("replica/0 sent to %q, want b: orders/0 is moving to c", got)
+	}
+}
+
+// A refused target does not stop the pass, and the next pass retries it.
+func TestRebalanceContinuesWhenATargetIsRefused(t *testing.T) {
+	store := newFakeControllerStore("a", "b")
+	store.topics = []topic.Topic{{Name: "orders", Partitions: 6}}
+	store.assignments["orders"] = map[int]string{0: "a", 1: "a", 2: "a", 3: "a", 4: "a", 5: "a"}
+	store.refuseTarget = "orders/0"
+	c := &Controller{store: store, cfg: Config{MaxInFlightMoves: 8}.withDefaults()}
+
+	c.reconcileRebalance(context.Background())
+	if got := targetsSet(store); got != 2 {
+		t.Fatalf("targets set = %d, want the 2 that were not refused (%v)", got, store.targetLog)
+	}
+	store.refuseTarget = ""
+	c.reconcileRebalance(context.Background())
+	if got := targetsSet(store); got != 3 {
+		t.Fatalf("targets set = %d after the retry, want 3 (%v)", got, store.targetLog)
+	}
+}
+
+// Twins follow partition indexes both topics have.
+func TestTwinsOf(t *testing.T) {
+	twins := twinsOf(map[string]topic.Topic{
+		"orders": {Name: "orders", Partitions: 3},
+		"narrow": {Name: "narrow", Partitions: 2, Parent: "orders"},
+		"wide":   {Name: "wide", Partitions: 5, Parent: "orders"},
+		"alone":  {Name: "alone", Partitions: 3},
+		"orphan": {Name: "orphan", Partitions: 3, Parent: "deleted"},
+	})
+	for _, tt := range []struct {
+		ref  PartitionRef
+		want int
+	}{
+		{PartitionRef{"orders", 0}, 2},
+		{PartitionRef{"orders", 2}, 1},
+		{PartitionRef{"wide", 2}, 1},
+		{PartitionRef{"wide", 4}, 0},
+		{PartitionRef{"alone", 0}, 0},
+		{PartitionRef{"orphan", 0}, 0},
+	} {
+		if got := twins(tt.ref); len(got) != tt.want {
+			t.Errorf("twins of %v = %v, want %d", tt.ref, got, tt.want)
+		}
+	}
+}
+
 // A partition whose owner is dead is stuck (its data lives only there) and
 // must not be moved, nor counted as a receiver candidate.
 func TestRebalanceLeavesDeadOwnerPartitionsPut(t *testing.T) {

@@ -181,25 +181,6 @@ func TestPlanInFlightNotReplanned(t *testing.T) {
 	}
 }
 
-func TestPlanAvoidsDiscouragedColocation(t *testing.T) {
-	// a sheds 2 (cap 2); b and c each have one open slot. Avoid steers
-	// partition 0 away from b — with c an equally-deficient alternative, the
-	// plan must place partition 0 on c, not b.
-	_, load, movable := buildLoad(map[string]int{"a": 4, "b": 0, "c": 0})
-	avoid := func(m RebalanceMove) bool { return m.To == "b" && m.Partition.Partition == 0 }
-	moves := PlanRebalance(PlanInput{Load: load, Movable: movable, Receivers: []string{"a", "b", "c"}, Avoid: avoid})
-
-	for _, m := range moves {
-		if m.Partition.Partition == 0 && m.To == "b" {
-			t.Fatalf("planner placed partition 0 on b despite an equal alternative: %v", m)
-		}
-	}
-	apply(load, movable, moves)
-	if got := countsOf(load, []string{"a", "b", "c"}); spread(got) > 1 {
-		t.Fatalf("avoid preference broke balance: %v", got)
-	}
-}
-
 func TestPlanNoReceiversIsNoop(t *testing.T) {
 	_, load, movable := buildLoad(map[string]int{"a": 3})
 	if moves := PlanRebalance(PlanInput{Load: load, Movable: movable, Receivers: nil}); moves != nil {

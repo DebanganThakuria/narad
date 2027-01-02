@@ -20,6 +20,7 @@ type fakeControllerStore struct {
 	listAssignmentsErr map[string]error          // per-topic ListAssignments failure
 	assignedLog        []string                  // "topic/partition→owner" in call order
 	targetLog          []string                  // "topic/partition→target" in call order
+	refuseTarget       string                    // "topic/partition" SetAssignmentTarget fails for
 	barrierErr         error
 	voters             []string // nil ⇒ derive from members
 	nonvoters          []string // Raft non-voters (staged joiners)
@@ -134,6 +135,9 @@ func (f *fakeControllerStore) GetTopic(_ context.Context, name string) (topic.To
 }
 
 func (f *fakeControllerStore) SetAssignmentTarget(_ context.Context, topicName string, partition int, targetID string) error {
+	if f.refuseTarget == fmt.Sprintf("%s/%d", topicName, partition) {
+		return errors.New("set target: not applied")
+	}
 	if f.targets[topicName] == nil {
 		f.targets[topicName] = map[int]string{}
 	}
